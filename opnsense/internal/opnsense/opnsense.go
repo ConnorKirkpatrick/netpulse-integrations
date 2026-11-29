@@ -198,10 +198,27 @@ type interfaceStatistics struct {
 
 type arpResponse struct {
 	Rows []struct {
-		MAC     string `json:"mac"`
-		IP      string `json:"ip"`
-		Intf    string `json:"intf"`
-		Expired bool   `json:"expired"`
+		MAC      string `json:"mac"`
+		IP       string `json:"ip"`
+		Intf     string `json:"intf"`
+		Expired  bool   `json:"expired"`
+		Hostname string `json:"hostname"`
+	} `json:"rows"`
+}
+
+// keaLeases: fila de /api/kea/leases4/search. `hwaddr` llega en minúsculas
+// (aa:bb:cc:...), `client_id` es el volcado hexadecimal sin separadores
+// ("014890..."), `expire` el Unix de fin del lease y `state` 0 mientras está
+// activo (1 = liberado). El hostname es la opción 12 que el cliente envió a
+// Kea; vacío cuando no la envió.
+type keaLeases struct {
+	Rows []struct {
+		Address  string `json:"address"`
+		HwAddr   string `json:"hwaddr"`
+		Hostname string `json:"hostname"`
+		ClientID string `json:"client_id"`
+		Expire   int64  `json:"expire"`
+		State    int    `json:"state"`
 	} `json:"rows"`
 }
 
@@ -256,6 +273,10 @@ const (
 	// networkInsightPath: raíz del endpoint "top" de Network Insight. El resto
 	// de la ruta lo arma insightPath (provider/from/to/fields/measure/max).
 	networkInsightPath = "/api/diagnostics/networkinsight/top/FlowSourceAddrTotals/"
+	// keaLeasesPath: tabla de leases DHCPv4 de Kea (Diagnostics → DHCPv4 en la
+	// GUI). Es la fuente del hostname que el cliente envía al hacer el lease
+	// (opción 12): sin ella un cliente solo se ve como MAC.
+	keaLeasesPath = "/api/kea/leases4/search"
 	// networkInsightMaxHits: top-N de hosts que se piden. Los hosts que quedan
 	// fuera caen en la fila "everything else" (src_addr vacío), que no es un
 	// cliente y se descarta.
@@ -352,6 +373,13 @@ func (p *Poller) Poll(ctx context.Context) (*probe.PayloadData, error) {
 		}
 	}
 	data.Arp, data.ArpDevs, data.ArpStale = parseARP(arp)
+
+	// DHCP leases de Kea: la fuente autorizada de hostname por cliente. Best
+	// effort como las vitals: un usuario sin el privilegio de Kea no debe
+	// costar los contadores ni el ARP.
+	if leases, err := p.dhcpLeases(ctx); err == nil {
+		data.DHCP = &probe.DHCPData{Leases: leases}
+	}
 
 	// Vitals best effort: uptime y carga de system_time, memoria de
 	// system_resources, el sensor más caliente de system_temperature y la CPU
@@ -830,6 +858,44 @@ func parseIfFlags(raw string) uint64 {
 		return 0
 	}
 	return flags
+}
+
+// dhcpLeases convierte la tabla de leases de Kea en las leases del payload.
+// Solo entran las activas (state 0) con MAC e IPv4 válidos: las liberadas
+// solo servirían para asociar IPs que ya no son de ese cliente.
+func (p *Poller) dhcpLeases(ctx context.Context) ([]probe.DhcpLease, error) {
+	var resp keaLeases
+	if err := p.get(ctx, keaLeasesPath, &resp); err != nil {
+		return nil, err
+	}
+	now := p.now().Unix()
+	leases := make([]probe.DhcpLease, 0, len(resp.Rows))
+	for _, row := range resp.Rows {
+		if row.State != 0 {
+			continue
+		}
+		mac, err := net.ParseMAC(strings.TrimSpace(row.HwAddr))
+		if err != nil {
+			continue
+		}
+		ip := net.ParseIP(strings.TrimSpace(row.Address))
+		if ip == nil || ip.To4() == nil {
+			continue
+		}
+		lease := probe.DhcpLease{
+			MAC:      strings.ToUpper(mac.String()),
+			IP:       ip.To4().String(),
+			Hostname: strings.TrimSpace(row.Hostname),
+			ClientID: strings.TrimSpace(row.ClientID),
+		}
+		if row.Expire > now {
+			expire := row.Expire
+			lease.LeaseExpiresAt = &expire
+		}
+		leases = append(leases, lease)
+	}
+	sort.Slice(leases, func(i, j int) bool { return leases[i].MAC < leases[j].MAC })
+	return leases, nil
 }
 
 func parseARP(raw arpResponse) (map[string]string, map[string]string, []string) {

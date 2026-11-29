@@ -1,0 +1,63 @@
+{
+  "rows": [
+    {
+      "address": "192.168.1.50",
+      "prefix_len": 24,
+      "type": "dynamic",
+      "duid": "",
+      "iaid": "",
+      "hwaddr": "aa:bb:cc:dd:ee:01",
+      "mac_info": "Example Devices",
+      "client_id": "01aabbccddeeff",
+      "valid_lifetime": 86400,
+      "expire": 1799999999,
+      "hostname": "laptop.test",
+      "state": 0,
+      "if": "em1",
+      "if_name": "lan",
+      "if_descr": "LAN",
+      "is_reserved": []
+    },
+    {
+      "address": "192.168.1.61",
+      "prefix_len": 24,
+      "type": "dynamic",
+      "duid": "",
+      "iaid": "",
+      "hwaddr": "e4:5f:01:d3:97:b3",
+      "mac_info": "",
+      "client_id": "",
+      "valid_lifetime": 86400,
+      "expire": 0,
+      "hostname": "babylon-2",
+      "state": 1,
+      "if": "em1",
+      "if_name": "lan",
+      "if_descr": "LAN",
+      "is_reserved": []
+    },
+    {
+      "address": "fe80::1",
+      "prefix_len": 64,
+      "type": "dynamic",
+      "duid": "",
+      "iaid": "",
+      "hwaddr": "aa:bb:cc:dd:ee:09",
+      "mac_info": "",
+      "client_id": "",
+      "valid_lifetime": 86400,
+      "expire": 1799999999,
+      "hostname": "ipv6-only",
+      "state": 0,
+      "if": "em1",
+      "if_name": "lan",
+      "if_descr": "LAN",
+      "is_reserved": []
+    }
+  ],
+  "rowCount": 3,
+  "total": 3,
+  "current": 0,
+  "stats": {"active": 2, "inactive": 1, "total": 3},
+  "interfaces": {"lan": "LAN"}
+}

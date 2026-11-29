@@ -15,4 +15,5 @@
 - Reports uptime and load average from `system_time`, and CPU usage from the first event of the `cpu_usage/stream` SSE feed.
 - Reports per-client traffic from `traffic/top` by integrating the sampled rates into per-MAC totals, with the ARP table as the IP to MAC bridge.
 - Per-client traffic now prefers Network Insight (`FlowSourceAddrTotals`), which keeps exact per-host byte totals, and falls back to `traffic/top` when the Insight privilege is missing. `out` is traffic towards the host (its download) and `in` is traffic from it, both filtered by the ARP table.
+- Reports active DHCPv4 leases with client hostnames from the Kea lease table (`/api/kea/leases4/search`), which is the source netpulse uses to name a client seen in the ARP table. Only active leases with a valid IPv4 address are carried, and a missing `Services: DHCP: Kea(v4)` privilege (403) does not cost the rest of the poll.
 - Validation on user hardware is still required before marking the integration stable.
