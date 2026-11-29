@@ -9,6 +9,7 @@ Status: **beta, validated against OPNsense 26.7 in a VM and on a user unit, stil
 - Per-interface cumulative RX/TX bytes and packet errors from `get_interface_statistics`, exposed as `netIf`. The interface totals come from the `<Link#N>` row, so an interface with several addresses is counted once. Counter values are accepted both as JSON numbers and as quoted decimals.
 - The ethernet interfaces are also announced as ports (`fdb.ports`), which is what lets the dashboard show their counters. Loopback, `pflog`, `pfsync` and `enc` are excluded, and no negotiated speed is reported because the API does not expose it.
 - IPv4 ARP entries, interface attribution and expired state from `search_arp`.
+- Active DHCPv4 leases with client hostnames from the Kea lease table (`/api/kea/leases4/search`, option 12), the source netpulse uses to give a name to an ARP entry. Only leases that are active and hold a valid IPv4 address are reported; released leases and IPv6 rows are dropped so a stale IP is never associated with a client. Best effort: without the `Services: DHCP: Kea(v4)` privilege the endpoint answers 403 and the poll simply carries no leases.
 - Memory from `system_resources` and the hottest sensor from `system_temperature`. Both are best effort: a user without the dashboard privilege keeps the counters and the ARP.
 - Uptime and load average from `system_time`, and CPU usage from the first event of `cpu_usage/stream`. The firewall serves the CPU as an SSE stream that never ends by itself, so the pusher reads one event and closes the connection. These are best effort too. The load average travels in the payload for parity with the native agent, which reports it from ubus, but the dashboard does not render it yet.
 - Per-client traffic for the Clients view. Network Insight (`FlowSourceAddrTotals`) is the preferred source and keeps exact per-host byte totals: the pusher reads the fixed "today" window and reports `out` (traffic towards the host, its download) and `in` (traffic from it) per MAC, using the ARP table for the IP to MAC mapping. Without the `Diagnostics: Network Insight` privilege the endpoint answers 403 and the pusher falls back to `traffic/top`, which integrates a 2 second iftop rate into a running total per MAC; that number is an average of samples, not bytes counted by the firewall, and it misses transfers shorter than the poll interval. In both cases a host that is not in the ARP table is not reported, and the download/upload split was checked against a known download (#65, #78).
@@ -25,7 +26,7 @@ All requests use GET. The integration does not write OPNsense configuration, ins
 - The first WAN poll establishes a counter baseline and emits no rate. Counter resets also emit no rate for that sample.
 - Link state, negotiated speed and WAN IP/gateway/DNS are not inferred from interface statistics.
 - NDP/IPv6 neighbor data is not mixed into the IPv4-only ARP payload.
-- DHCP leases, aliases and gateways are outside this first slice.
+- DHCP lease aliases and gateways are outside this slice; only the active lease, its hostname and its expiry are carried.
 
 ## API privileges
 
@@ -35,14 +36,16 @@ no more:
 
 | Privilege | Endpoints it covers |
 | --- | --- |
-| `Diagnostics: ARP Table` | `diagnostics/interface/get_arp` |
+| `Diagnostics: ARP Table` | `diagnostics/interface/search_arp` |
 | `Diagnostics: Netstat` | `diagnostics/interface/get_interface_statistics` |
 | `Lobby: Dashboard` | `diagnostics/system/system_information` |
 | `Diagnostics: Network Insight` | `diagnostics/networkinsight/top` (optional, exact per-client totals) |
 | `Reporting: Traffic` | `diagnostics/traffic/top` (optional, per-client traffic fallback) |
+| `Services: DHCP: Kea(v4)` | `kea/leases4/*` (optional, client hostnames from DHCP leases) |
 
 `System: Firmware` is not needed, even though `core/firmware/status` answers 403
-without it. Every request the pusher makes lives in the `diagnostics` module. The
+without it. Every diagnostics request the pusher makes lives in the `diagnostics`
+module; the optional Kea lease table is the single endpoint outside it. The
 interface label lookup is best effort and falls back to the raw interface name
 when the user cannot read it.
 

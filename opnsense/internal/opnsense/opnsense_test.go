@@ -67,6 +67,8 @@ func TestPollReturnsDocumentedSystemCountersAndARP(t *testing.T) {
 			serveFixture(t, w, "interface_statistics.json")
 		case "/api/diagnostics/interface/search_arp":
 			serveFixture(t, w, "arp.json")
+		case "/api/kea/leases4/search":
+			serveFixture(t, w, "kea_leases.json")
 		case "/api/diagnostics/system/system_resources":
 			serveFixture(t, w, "system_resources.json")
 		case "/api/diagnostics/system/system_temperature":
@@ -113,6 +115,22 @@ func TestPollReturnsDocumentedSystemCountersAndARP(t *testing.T) {
 	mac := "AA:BB:CC:DD:EE:01"
 	if data.Arp[mac] != "192.168.1.50" || data.ArpDevs[mac] != "em1" {
 		t.Errorf("ARP = %v, devices = %v", data.Arp, data.ArpDevs)
+	}
+	// Los nombres de cliente llegan por las leases de Kea (opción 12), no por
+	// la tabla ARP. Solo entra la activa con IPv4: la liberada (state 1) y la
+	// v6 quedan fuera.
+	if data.DHCP == nil || len(data.DHCP.Leases) != 1 {
+		t.Fatalf("expected one usable Kea lease, got %+v", data.DHCP)
+	}
+	lease := data.DHCP.Leases[0]
+	if lease.MAC != mac || lease.IP != "192.168.1.50" || lease.Hostname != "laptop.test" {
+		t.Fatalf("unexpected Kea lease %+v", lease)
+	}
+	if lease.ClientID != "01aabbccddeeff" {
+		t.Fatalf("expected the Kea client ID to be carried, got %q", lease.ClientID)
+	}
+	if lease.LeaseExpiresAt == nil || *lease.LeaseExpiresAt != 1799999999 {
+		t.Fatalf("unexpected lease expiry %v", lease.LeaseExpiresAt)
 	}
 	if data.FDB != nil || data.Wan != nil || data.System.RxBps != nil || data.System.TxBps != nil {
 		t.Errorf("payload contains inferred data: FDB=%+v WAN=%+v RX=%v TX=%v", data.FDB, data.Wan, data.System.RxBps, data.System.TxBps)
@@ -211,6 +229,8 @@ func TestPollSupportsCAAndCertificateFingerprintTrust(t *testing.T) {
 			serveFixture(t, w, "interface_statistics.json")
 		case "/api/diagnostics/interface/search_arp":
 			serveFixture(t, w, "arp.json")
+		case "/api/kea/leases4/search":
+			serveFixture(t, w, "kea_leases.json")
 		case "/api/diagnostics/system/system_resources":
 			serveFixture(t, w, "system_resources.json")
 		case "/api/diagnostics/system/system_temperature":
@@ -314,6 +334,8 @@ func TestPollReadsCountersFromARealSystem(t *testing.T) {
 			serveFixture(t, w, "interface_statistics_real.json")
 		case "/api/diagnostics/interface/search_arp":
 			serveFixture(t, w, "arp.json")
+		case "/api/kea/leases4/search":
+			serveFixture(t, w, "kea_leases.json")
 		case "/api/diagnostics/system/system_resources":
 			serveFixture(t, w, "system_resources.json")
 		case "/api/diagnostics/system/system_temperature":
@@ -421,7 +443,8 @@ func TestPollKeepsGoingWithoutDashboardPrivilege(t *testing.T) {
 			"/api/diagnostics/system/system_temperature",
 			"/api/diagnostics/system/system_time",
 			"/api/diagnostics/traffic/top/lan",
-			"/api/diagnostics/cpu_usage/stream":
+			"/api/diagnostics/cpu_usage/stream",
+			"/api/kea/leases4/search":
 			http.Error(w, "forbidden", http.StatusForbidden)
 		default:
 			t.Errorf("unexpected request path %s", r.URL.Path)
@@ -445,6 +468,55 @@ func TestPollKeepsGoingWithoutDashboardPrivilege(t *testing.T) {
 	// disponible, que es distinto de "sin datos esta ronda".
 	if data.ClientBw == nil || data.ClientBw.Available {
 		t.Fatalf("clientBw = %+v, want an explicit unavailable source", data.ClientBw)
+	}
+	// Sin el privilegio de Kea no se declaran leases: mejor sin dato que
+	// inventarse clientes.
+	if data.DHCP != nil {
+		t.Fatalf("DHCP = %+v, want no leases without the Kea privilege", data.DHCP)
+	}
+}
+
+// Un 403 en la tabla de leases de Kea (falta el privilegio de DHCP) no debe
+// tumbar el resto del poll: ARP y contadores siguen llegando.
+func TestPollSkipsDHCPWithoutKeaPrivilege(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/diagnostics/networkinsight/") {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/diagnostics/system/system_information":
+			serveFixture(t, w, "system_information.json")
+		case "/api/diagnostics/interface/get_interface_statistics":
+			serveFixture(t, w, "interface_statistics.json")
+		case "/api/diagnostics/interface/search_arp":
+			serveFixture(t, w, "arp.json")
+		case "/api/diagnostics/system/system_resources",
+			"/api/diagnostics/system/system_temperature",
+			"/api/diagnostics/system/system_time",
+			"/api/kea/leases4/search":
+			http.Error(w, "forbidden", http.StatusForbidden)
+		case "/api/diagnostics/cpu_usage/stream":
+			serveStream(t, w, "cpu_usage_stream.txt")
+		case "/api/diagnostics/traffic/top/lan":
+			serveFixture(t, w, "traffic_top.json")
+		default:
+			t.Errorf("unexpected request path %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	poller := New(Config{Host: server.URL, APIKey: "test-key", APISecret: "test-secret", Insecure: true})
+	data, err := poller.Poll(context.Background())
+	if err != nil {
+		t.Fatalf("Poll: %v", err)
+	}
+	if data.DHCP != nil {
+		t.Fatalf("DHCP = %+v, want nil without the Kea privilege", data.DHCP)
+	}
+	if got := data.Arp["AA:BB:CC:DD:EE:01"]; got != "192.168.1.50" {
+		t.Fatalf("ARP = %v, want the mapping anyway", data.Arp)
 	}
 }
 
@@ -668,7 +740,8 @@ func TestClientTrafficIntegratesRatesIntoPerClientCounters(t *testing.T) {
 			_, _ = w.Write([]byte(arp))
 		case "/api/diagnostics/system/system_time":
 			serveFixture(t, w, "system_time.json")
-		case "/api/diagnostics/system/system_resources", "/api/diagnostics/system/system_temperature":
+		case "/api/diagnostics/system/system_resources", "/api/diagnostics/system/system_temperature",
+			"/api/kea/leases4/search":
 			http.Error(w, "forbidden", http.StatusForbidden)
 		case "/api/diagnostics/cpu_usage/stream":
 			serveStream(t, w, "cpu_usage_stream.txt")
@@ -756,7 +829,8 @@ func TestClientTrafficDropsTheWindowAfterAFailedSample(t *testing.T) {
 				return
 			}
 			serveFixture(t, w, "system_time.json")
-		case "/api/diagnostics/system/system_resources", "/api/diagnostics/system/system_temperature":
+		case "/api/diagnostics/system/system_resources", "/api/diagnostics/system/system_temperature",
+			"/api/kea/leases4/search":
 			http.Error(w, "forbidden", http.StatusForbidden)
 		case "/api/diagnostics/cpu_usage/stream":
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -858,7 +932,8 @@ func TestInsightTrafficUsesExactTotals(t *testing.T) {
 			_, _ = w.Write([]byte(arp))
 		case "/api/diagnostics/system/system_time":
 			serveFixture(t, w, "system_time.json")
-		case "/api/diagnostics/system/system_resources", "/api/diagnostics/system/system_temperature":
+		case "/api/diagnostics/system/system_resources", "/api/diagnostics/system/system_temperature",
+			"/api/kea/leases4/search":
 			http.Error(w, "forbidden", http.StatusForbidden)
 		case "/api/diagnostics/cpu_usage/stream":
 			http.Error(w, "forbidden", http.StatusForbidden)
